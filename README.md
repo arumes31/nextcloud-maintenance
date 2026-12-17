@@ -1,8 +1,23 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset=".github/assets/banner-dark.svg">
+    <img src=".github/assets/banner-light.svg" width="100%" alt="Nextcloud Maintenance: Schedule maintenance for an existing Nextcloud container.">
+  </picture>
+</p>
+
+<p align="center"><strong>Schedule maintenance for an existing Nextcloud container.</strong></p>
+
 # Nextcloud Maintenance
 
 This repository contains a Python script designed to automate essential maintenance tasks for your Nextcloud instance running in a Docker container. It uses the Docker SDK for Python to connect to your Nextcloud container and execute `occ` commands periodically, ensuring your instance stays updated and healthy.
 
 ## Features
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset=".github/assets/features-dark.svg">
+  <img src=".github/assets/features-light.svg" width="100%" alt="Docker API, Structured status, Upgrade checks, App updates, Stale-mode guard, Heartbeat">
+</picture>
+
 
 -   **Stale Maintenance Mode Handling:** Disables maintenance mode only after it has been observed continuously for `MAINTENANCE_STALE_MINUTES` (default 60), so a deliberate maintenance window (backup, migration) is not interrupted. While maintenance mode is on, the cycle is skipped. Can be turned off entirely with `AUTO_DISABLE_MAINTENANCE=false`.
 -   **Core Upgrade Detection & Execution:** Reads the structured `needsDbUpgrade` field from `occ status --output=json` (stdout only) and runs `occ upgrade` when the installed code needs its database upgrade, e.g. after the Nextcloud image was updated. Free-text output is not used for this decision, and an unparseable status fails the cycle. An optional pre-upgrade hook (for example a backup) must succeed first. Can be turned off with `AUTO_UPGRADE=false`.
@@ -13,6 +28,12 @@ This repository contains a Python script designed to automate essential maintena
 -   **Least-Privilege Runtime:** Runs as UID/GID `10001` with no Docker CLI in the image.
 
 ## How It Works
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset=".github/assets/how-it-works-dark.svg">
+  <img src=".github/assets/how-it-works-light.svg" width="100%" alt="Read Nextcloud status; Apply enabled tasks; Record the result">
+</picture>
+
 
 The script operates by:
 1.  Connecting to the Docker daemon to identify the specified Nextcloud container.
@@ -27,13 +48,26 @@ The script operates by:
 -   An existing Nextcloud Docker container.
 -   The maintenance bot container needs access to the Docker API to run `occ` in the Nextcloud container. Access to the Docker socket is equivalent to root on the host, so prefer the filtering socket proxy shown below over mounting the socket directly.
 
-### Build the Docker Image
+### Quick start: published image
 
-Navigate to the root of this repository and build the Docker image:
+Use the published `ghcr.io/arumes31/nextcloud-maintenance:latest` image.
+The current Linux image is amd64. Pull it before first use:
 
 ```bash
-docker build -t nextcloud-maintenance .
+docker pull ghcr.io/arumes31/nextcloud-maintenance:latest
 ```
+
+Save the Compose example below as `compose.yaml`, set `NEXTCLOUD_CONTAINER`
+to the name of your **existing** Nextcloud container, then start the bot:
+
+```bash
+docker compose up -d
+docker compose logs nextcloud-maintenance
+```
+
+This first-run configuration does not disable maintenance mode, upgrade
+Nextcloud, or update apps. Review the logs and enable each automatic task
+only after confirming the target and your backup and restore plan.
 
 ### Docker Compose (recommended: filtering socket proxy)
 
@@ -79,6 +113,9 @@ services:
       - DOCKER_HOST=tcp://docker-socket-proxy:2375
       - NEXTCLOUD_CONTAINER=nextcloud-cron-1
       - INTERVAL_MINUTES=60
+      - AUTO_DISABLE_MAINTENANCE=false
+      - AUTO_UPGRADE=false
+      - AUTO_APP_UPDATE=false
     networks:
       - docker-api
 
@@ -94,6 +131,11 @@ bot can reach. If you do not want any Docker API access at all, run
 `php occ maintenance:mode`, `php occ upgrade` and `php occ app:update --all`
 from a cron job inside the Nextcloud stack instead of using this bot.
 
+### Build locally
+
+From the repository root, run `docker build -t nextcloud-maintenance:local .`.
+Substitute that image in the Compose example if you are testing a source change.
+
 ### Direct socket mount (not recommended)
 
 Mounting the socket directly also works. The socket is root-equivalent host
@@ -102,7 +144,7 @@ compromise of this container or its dependencies is a host compromise. Do not
 expose this container to untrusted users or networks.
 
 ```bash
-docker run -d   --name nextcloud-maintenance   --restart always   --read-only   --cap-drop ALL   --security-opt no-new-privileges:true   --group-add "$(stat -c '%g' /var/run/docker.sock)"   --tmpfs /var/lib/nextcloud-maintenance:rw,noexec,nosuid,nodev,uid=10001,gid=10001,mode=0700   -v /var/run/docker.sock:/var/run/docker.sock   -e NEXTCLOUD_CONTAINER="nextcloud-cron-1"   -e INTERVAL_MINUTES="60"   ghcr.io/arumes31/nextcloud-maintenance@sha256:<digest>
+docker run -d   --name nextcloud-maintenance   --restart always   --read-only   --cap-drop ALL   --security-opt no-new-privileges:true   --group-add "$(stat -c '%g' /var/run/docker.sock)"   --tmpfs /var/lib/nextcloud-maintenance:rw,noexec,nosuid,nodev,uid=10001,gid=10001,mode=0700   -v /var/run/docker.sock:/var/run/docker.sock   -e NEXTCLOUD_CONTAINER="nextcloud-cron-1"   -e INTERVAL_MINUTES="60"   -e AUTO_DISABLE_MAINTENANCE=false   -e AUTO_UPGRADE=false   -e AUTO_APP_UPDATE=false   ghcr.io/arumes31/nextcloud-maintenance:latest
 ```
 
 **Note:** Replace `nextcloud-cron-1` with the actual name of your Nextcloud Docker container.
@@ -117,7 +159,9 @@ The daily build pushes a `candidate` tag, scans that exact digest with Trivy
 for fixable HIGH/CRITICAL vulnerabilities, and only then points `latest`, the
 commit SHA tag and the date tag (`DDMMYYYY`) at the scanned digest. Pin the
 image by digest (`@sha256:...`) in production and update it deliberately
-rather than following `latest`.
+rather than following `latest`. Do not deploy the `candidate` tag. To update,
+backup your Nextcloud data and database first, then run `docker compose pull`
+and `docker compose up -d` using the same Compose configuration.
 
 ## Environment Variables
 
