@@ -1,2 +1,6 @@
 autobuild.sh
 graphify-out/
+
+# Local Python bytecode
+__pycache__/
+*.pyc
