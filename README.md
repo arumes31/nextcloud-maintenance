@@ -46,112 +46,23 @@ The script operates by:
 
 -   Docker installed and running on your host system.
 -   An existing Nextcloud Docker container.
--   The maintenance bot container needs access to the Docker API to run `occ` in the Nextcloud container. Access to the Docker socket is equivalent to root on the host, so prefer the filtering socket proxy shown below over mounting the socket directly.
+-   To run this bot, provide a Docker API broker that restricts the target container and authorized commands. If such a broker is not available, prefer the socket-free job below.
 
-### Quick start: published image
+### Recommended: run maintenance in the Nextcloud stack
 
-Use the published `ghcr.io/arumes31/nextcloud-maintenance:latest` image.
-The current Linux image is amd64. Pull it before first use:
+If you only need scheduled maintenance, use a job inside the existing Nextcloud stack. Run `php /var/www/html/occ status --output=json` as the Nextcloud user (normally `www-data`) to verify the target, then schedule only the commands you intend to run. Do not automatically clear deliberate maintenance mode or run upgrades before verifying your backup and restore plan. This setup needs neither this bot nor access to the Docker API. See the [official `occ` guide](https://docs.nextcloud.com/server/stable/admin_manual/occ_command.html).
 
-```bash
-docker pull ghcr.io/arumes31/nextcloud-maintenance:latest
-```
+### Run the bot with a restricted Docker API
 
-Save the Compose example below as `compose.yaml`, set `NEXTCLOUD_CONTAINER`
-to the name of your **existing** Nextcloud container, then start the bot:
+The published image is `ghcr.io/arumes31/nextcloud-maintenance:latest` (Linux amd64). Pin its immutable digest in production. Before starting the bot, provide a Docker API broker on a private network that permits only the intended Nextcloud container and approved `occ` commands as `www-data`. Do not grant all container requests merely to allow Docker exec. The broker must check the target and user/argv when creating an exec session and authorize subsequent requests only for sessions it created. If Docker SDK compatibility calls are necessary, allow only the read-only version/health information it actually uses.
 
-```bash
-docker compose up -d
-docker compose logs nextcloud-maintenance
-```
+A generic socket proxy configured with `CONTAINERS=1`, `EXEC=1` and `POST=1` is **not** this boundary: it still permits other container lifecycle operations and exec into other containers. An HTTP proxy with only method/path restrictions cannot enforce the `exec` command or user without inspecting the request body. An internal network or a `:ro` socket mount does not reduce the permissions available through the Docker API. Do not mount the raw socket into a general-purpose bot container. If you cannot enforce the broker policy, use the socket-free Nextcloud job above.
 
-This first-run configuration does not disable maintenance mode, upgrade
-Nextcloud, or update apps. Review the logs and enable each automatic task
-only after confirming the target and your backup and restore plan.
-
-### Docker Compose (recommended: filtering socket proxy)
-
-The bot only needs to inspect containers and create/start `exec` sessions.
-Instead of mounting `/var/run/docker.sock` into the bot, run
-[`tecnativa/docker-socket-proxy`](https://github.com/Tecnativa/docker-socket-proxy)
-on an internal network and point the bot at it with `DOCKER_HOST`. The proxy
-denies image, volume, network, swarm, system and other API sections:
-
-```yaml
-services:
-  docker-socket-proxy:
-    # Pin the proxy by digest as well in production.
-    image: tecnativa/docker-socket-proxy:latest
-    restart: always
-    read_only: true
-    tmpfs:
-      - /run
-    environment:
-      - CONTAINERS=1
-      - EXEC=1
-      - POST=1
-    volumes:
-      - /var/run/docker.sock:/var/run/docker.sock:ro
-    networks:
-      - docker-api
-
-  nextcloud-maintenance:
-    # Pin by digest, e.g. ghcr.io/arumes31/nextcloud-maintenance@sha256:<digest>
-    image: ghcr.io/arumes31/nextcloud-maintenance:latest
-    container_name: nextcloud-maintenance
-    restart: always
-    read_only: true
-    cap_drop:
-      - ALL
-    security_opt:
-      - no-new-privileges:true
-    tmpfs:
-      - /var/lib/nextcloud-maintenance:rw,noexec,nosuid,nodev,uid=10001,gid=10001,mode=0700
-    depends_on:
-      - docker-socket-proxy
-    environment:
-      - DOCKER_HOST=tcp://docker-socket-proxy:2375
-      - NEXTCLOUD_CONTAINER=nextcloud-cron-1
-      - INTERVAL_MINUTES=60
-      - AUTO_DISABLE_MAINTENANCE=false
-      - AUTO_UPGRADE=false
-      - AUTO_APP_UPDATE=false
-    networks:
-      - docker-api
-
-networks:
-  docker-api:
-    internal: true
-```
-
-The proxy narrows the reachable API but is not a full sandbox: `CONTAINERS=1`
-with `POST=1` still allows container lifecycle calls, and `exec` can run any
-command in any container. Keep the proxy on an internal network that only the
-bot can reach. If you do not want any Docker API access at all, run
-`php occ maintenance:mode`, `php occ upgrade` and `php occ app:update --all`
-from a cron job inside the Nextcloud stack instead of using this bot.
+Set `DOCKER_HOST` to the restricted endpoint, `NEXTCLOUD_CONTAINER` to the exact target and initially set `AUTO_DISABLE_MAINTENANCE`, `AUTO_UPGRADE` and `AUTO_APP_UPDATE` to `false`. Verify that the approved status command works and that a request for a different container or non-allowed command is rejected in a disposable setup before enabling writes. Only configure a pre-upgrade hook if the broker explicitly permits that specific command, user and target.
 
 ### Build locally
 
-From the repository root, run `docker build -t nextcloud-maintenance:local .`.
-Substitute that image in the Compose example if you are testing a source change.
-
-### Direct socket mount (not recommended)
-
-Mounting the socket directly also works. The socket is root-equivalent host
-control even though the process itself runs as a non-root user, so any
-compromise of this container or its dependencies is a host compromise. Do not
-expose this container to untrusted users or networks.
-
-```bash
-docker run -d   --name nextcloud-maintenance   --restart always   --read-only   --cap-drop ALL   --security-opt no-new-privileges:true   --group-add "$(stat -c '%g' /var/run/docker.sock)"   --tmpfs /var/lib/nextcloud-maintenance:rw,noexec,nosuid,nodev,uid=10001,gid=10001,mode=0700   -v /var/run/docker.sock:/var/run/docker.sock   -e NEXTCLOUD_CONTAINER="nextcloud-cron-1"   -e INTERVAL_MINUTES="60"   -e AUTO_DISABLE_MAINTENANCE=false   -e AUTO_UPGRADE=false   -e AUTO_APP_UPDATE=false   ghcr.io/arumes31/nextcloud-maintenance:latest
-```
-
-**Note:** Replace `nextcloud-cron-1` with the actual name of your Nextcloud Docker container.
-With a direct socket mount, add the socket's group (`--group-add`, or
-`group_add: ["${DOCKER_GID}"]` in Compose with
-`export DOCKER_GID=$(stat -c '%g' /var/run/docker.sock)`) so UID 10001 can
-access it without running the process as root.
+From the repository root, run `docker build -t nextcloud-maintenance:local .`. Use that image only with the same restricted API policy in an isolated test stack.
 
 ### Image tags
 
@@ -170,7 +81,7 @@ You can configure the bot's behavior using the following environment variables:
 -   `NEXTCLOUD_CONTAINER`: **(Optional)** The name of your Nextcloud Docker container. Defaults to `nextcloud-cron-1`.
 -   `INTERVAL_MINUTES`: **(Optional)** The interval in minutes between each maintenance cycle. Defaults to `30` minutes.
 -   `HEALTH_MAX_AGE_SECONDS`: **(Optional)** Maximum heartbeat age. Defaults to the configured interval plus 15 minutes.
--   `DOCKER_HOST`: **(Optional)** Docker API endpoint, e.g. `tcp://docker-socket-proxy:2375`. Defaults to the local socket.
+-   `DOCKER_HOST`: **(Optional)** Restricted Docker API endpoint for the bot. Set explicitly; the Docker SDK otherwise defaults to the local socket.
 -   `AUTO_DISABLE_MAINTENANCE`: **(Optional)** Disable maintenance mode once it is stale. Defaults to `true`. Set to `false` to never touch maintenance mode; cycles are then skipped while it is on.
 -   `MAINTENANCE_STALE_MINUTES`: **(Optional)** How long maintenance mode must be observed continuously before it is disabled. Defaults to `60`; `0` restores the previous behaviour of disabling it immediately. The window is measured from the first cycle that sees it enabled, so the effective delay is rounded up to the next cycle.
 -   `AUTO_UPGRADE`: **(Optional)** Run `occ upgrade` when a core upgrade is needed. Defaults to `true`.
